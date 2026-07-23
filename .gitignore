@@ -31,6 +31,11 @@ docker/artifacts/
 logs
 outputs
 
+# Official Hiking in the Wild motion/model package (downloaded locally; do not redistribute in commits)
+data/downloads/
+data/hiking-in-the-wild/
+third_party/hiking-in-the-wild-sim2sim/
+
 # Isaac-Sim packman
 _isaac_sim*
 _repo

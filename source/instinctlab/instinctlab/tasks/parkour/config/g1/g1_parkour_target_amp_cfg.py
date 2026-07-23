@@ -20,6 +20,8 @@ from instinctlab.sensors import get_link_prim_targets
 from instinctlab.tasks.parkour.config.parkour_env_cfg import ROUGH_TERRAINS_CFG, ParkourEnvCfg
 
 __file_dir__ = os.path.dirname(os.path.realpath(__file__))
+PROJECT_ROOT = os.path.abspath(os.path.join(__file_dir__, "../../../../../../../"))
+DEFAULT_PARKOUR_MOTION_DIR = os.path.join(PROJECT_ROOT, "data", "hiking-in-the-wild", "parkour_motion_reference")
 G1_CFG = copy.deepcopy(G1_29DOF_TORSOBASE_POPSICLE_CFG)
 G1_CFG.spawn.merge_fixed_joints = True
 G1_CFG.init_state.pos = (0.0, 0.0, 0.9)
@@ -31,9 +33,14 @@ G1_with_shoe_CFG.spawn.asset_path = os.path.abspath(
 
 @configclass
 class AmassMotionCfg(AmassMotionCfgBase):
-    path = os.path.expanduser("~/Datasets")
+    path = os.path.expanduser(os.environ.get("INSTINCT_PARKOUR_MOTION_DIR", DEFAULT_PARKOUR_MOTION_DIR))
     retargetting_func = None
-    filtered_motion_selection_filepath = os.path.expanduser("~/Datasets/parkour_motion_without_run.yaml")
+    filtered_motion_selection_filepath = os.path.expanduser(
+        os.environ.get(
+            "INSTINCT_PARKOUR_MOTION_YAML",
+            os.path.join(path, "parkour_motion_without_run.yaml"),
+        )
+    )
     motion_start_from_middle_range = [0.0, 0.9]
     motion_start_height_offset = 0.0
     ensure_link_below_zero_ground = False
@@ -78,6 +85,31 @@ motion_reference_cfg = MotionReferenceManagerCfg(
 ROUGH_TERRAINS_CFG_PLAY = copy.deepcopy(ROUGH_TERRAINS_CFG)
 for sub_terrain_name, sub_terrain_cfg in ROUGH_TERRAINS_CFG_PLAY.sub_terrains.items():
     sub_terrain_cfg.wall_prob = [0.0, 0.0, 0.0, 0.0]
+
+
+def _stairs_only_terrain_cfg(play: bool = False):
+    """Build the visual-stairs curriculum from InstinctLab's original parkour terrains."""
+    terrain_cfg = copy.deepcopy(ROUGH_TERRAINS_CFG)
+    stair_names = (
+        "pyramid_stairs",
+        "pyramid_stairs_high",
+        "pyramid_stairs_inv",
+        "pyramid_stairs_inv_high",
+    )
+    terrain_cfg.sub_terrains = {name: terrain_cfg.sub_terrains[name] for name in stair_names}
+    for sub_terrain_cfg in terrain_cfg.sub_terrains.values():
+        sub_terrain_cfg.proportion = 0.25
+        if play:
+            sub_terrain_cfg.wall_prob = [0.0, 0.0, 0.0, 0.0]
+    if play:
+        terrain_cfg.curriculum = False
+        terrain_cfg.num_rows = 2
+        terrain_cfg.num_cols = 4
+    return terrain_cfg
+
+
+VISUAL_STAIRS_TERRAINS_CFG = _stairs_only_terrain_cfg()
+VISUAL_STAIRS_TERRAINS_CFG_PLAY = _stairs_only_terrain_cfg(play=True)
 
 
 @configclass
@@ -146,3 +178,45 @@ class G1ParkourEnvCfg_PLAY(G1ParkourRoughEnvCfg_PLAY, ShoeConfigMixin):
     def __post_init__(self):
         super().__post_init__()
         self.apply_shoe_config()
+
+
+@configclass
+class G1VisualStairsEnvCfg(G1ParkourEnvCfg):
+    """29-DoF G1 visual locomotion curriculum restricted to ascending and descending stairs."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.terrain.terrain_generator = VISUAL_STAIRS_TERRAINS_CFG
+        stair_names = set(VISUAL_STAIRS_TERRAINS_CFG.sub_terrains)
+        self.commands.base_velocity.velocity_ranges = {
+            name: ranges
+            for name, ranges in self.commands.base_velocity.velocity_ranges.items()
+            if name in stair_names
+        }
+        self.commands.base_velocity.random_velocity_terrain = []
+
+
+@configclass
+class G1VisualStairsEnvCfg_PLAY(G1ParkourEnvCfg_PLAY):
+    """Small deterministic scene for checking the stairs task and depth observation."""
+
+    def __post_init__(self):
+        super().__post_init__()
+        self.scene.num_envs = 4
+        # Keep the viewport fixed to the environment instead of updating it
+        # every render step from the robot root. This preserves manual orbit,
+        # pan, and zoom operations in the Isaac Sim viewport.
+        self.viewer = ViewerCfg(
+            eye=(4.5, 4.5, 3.0),
+            lookat=(0.0, 0.0, 0.8),
+            origin_type="env",
+            env_index=0,
+        )
+        self.scene.terrain.terrain_generator = VISUAL_STAIRS_TERRAINS_CFG_PLAY
+        stair_names = set(VISUAL_STAIRS_TERRAINS_CFG_PLAY.sub_terrains)
+        self.commands.base_velocity.velocity_ranges = {
+            name: ranges
+            for name, ranges in self.commands.base_velocity.velocity_ranges.items()
+            if name in stair_names
+        }
+        self.commands.base_velocity.random_velocity_terrain = []

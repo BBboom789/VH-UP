@@ -4,6 +4,7 @@
 
 import argparse
 import os
+import pickle
 import subprocess
 import sys
 
@@ -26,6 +27,13 @@ parser.add_argument("--num_envs", type=int, default=None, help="Number of enviro
 parser.add_argument("--task", type=str, default=None, help="Name of the task.")
 parser.add_argument("--exportonnx", action="store_true", default=False, help="Export policy as ONNX model.")
 parser.add_argument("--useonnx", action="store_true", default=False, help="Use the exported ONNX model for inference.")
+parser.add_argument(
+    "--onnx_model_dir",
+    type=str,
+    default=None,
+    help="Directory containing actor.onnx and 0-depth_encoder.onnx (allows playback without a .pt checkpoint).",
+)
+parser.add_argument("--max_steps", type=int, default=None, help="Stop after this many simulation steps.")
 parser.add_argument("--debug", action="store_true", default=False, help="Enable debug mode.")
 parser.add_argument("--no_resume", default=None, action="store_true", help="Force play in no resume mode.")
 # custom play arguments
@@ -56,14 +64,13 @@ import gymnasium as gym
 import torch
 
 import carb.input
-import omni.appwindow
 from carb.input import KeyboardEventType
 from instinct_rl.runners import OnPolicyRunner
 from instinct_rl.utils.utils import get_obs_slice, get_subobs_by_components, get_subobs_size
 
 from isaaclab.envs import DirectMARLEnv, multi_agent_to_single_agent
 from isaaclab.utils.dict import print_dict
-from isaaclab.utils.io import load_pickle, load_yaml
+from isaaclab.utils.io import load_yaml
 from isaaclab_tasks.utils import get_checkpoint_path, parse_env_cfg
 
 # Import extensions to set up environment tasks
@@ -115,7 +122,8 @@ def main():
         resume_path = "model_scratch.pt"
 
     if args_cli.env_cfg:
-        env_cfg = load_pickle(os.path.join(log_dir, "params", "env.pkl"))
+        with open(os.path.join(log_dir, "params", "env.pkl"), "rb") as env_cfg_file:
+            env_cfg = pickle.load(env_cfg_file)
     if args_cli.agent_cfg:
         agent_cfg_dict = load_yaml(os.path.join(log_dir, "params", "agent.yaml"))
     else:
@@ -174,8 +182,13 @@ def main():
         from onnxer import load_parkour_onnx_model
 
         # NOTE: This is only applicable with parkour task
+        onnx_model_dir = (
+            os.path.abspath(args_cli.onnx_model_dir)
+            if args_cli.onnx_model_dir is not None
+            else os.path.join(log_dir, "exported")
+        )
         onnx_policy = load_parkour_onnx_model(
-            model_dir=os.path.join(log_dir, "exported"),
+            model_dir=onnx_model_dir,
             get_subobs_func=lambda obs: get_subobs_by_components(
                 obs,
                 agent_cfg.policy.encoder_configs.depth_encoder.component_names,
@@ -199,6 +212,7 @@ def main():
                 ),
             ),
         )
+        print(f"[INFO]: Loaded ONNX visual-stairs policy from: {onnx_model_dir}")
 
     override_command = torch.zeros(env.num_envs, 3, device=env.device)
     command_obs_slice = get_obs_slice(env.get_obs_segments(), "velocity_commands")
@@ -220,10 +234,13 @@ def main():
             if e.type == KeyboardEventType.KEY_PRESS or e.type == KeyboardEventType.KEY_REPEAT:
                 override_command[:] = 0.0
 
-    app_window = omni.appwindow.get_default_app_window()
-    keyboard = app_window.get_keyboard()
-    input = carb.input.acquire_input_interface()
-    input.subscribe_to_keyboard_events(keyboard, on_keyboard_input)
+    if args_cli.keyboard_control:
+        import omni.appwindow
+
+        app_window = omni.appwindow.get_default_app_window()
+        keyboard = app_window.get_keyboard()
+        input = carb.input.acquire_input_interface()
+        input.subscribe_to_keyboard_events(keyboard, on_keyboard_input)
 
     # reset environment
     obs, _ = env.get_observations()
@@ -239,17 +256,20 @@ def main():
             if args_cli.useonnx:
                 torch_actions = actions
                 actions = onnx_policy(obs)
-                if (actions - torch_actions).abs().max() > 1e-5:
+                if args_cli.onnx_model_dir is None and (actions - torch_actions).abs().max() > 1e-5:
                     print(
                         "[INFO]: ONNX model and PyTorch model have a difference of"
-                        f" {(actions - torch_actions).abs().max()} in actions at joint"
-                        f" {((actions - torch_actions).abs() > 1e-5).nonzero(as_tuple=True)[0]}"
+                        f" {(actions - torch_actions).abs().max()} in actions."
                     )
             if timestep < args_cli.zero_act_until:
                 actions[:] = 0.0
             # env stepping
             obs, rewards, dones, infos = env.step(actions)
         timestep += 1
+
+        if args_cli.max_steps is not None and timestep >= args_cli.max_steps:
+            print(f"[INFO]: Completed {timestep} visual-stairs inference steps.")
+            break
 
         # exit the loop if video_length is meet
         if args_cli.video:

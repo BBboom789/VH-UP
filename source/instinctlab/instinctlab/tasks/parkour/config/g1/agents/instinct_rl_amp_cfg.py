@@ -83,3 +83,11 @@ class G1ParkourPPORunnerCfg(InstinctRlOnPolicyRunnerCfg):
     empirical_normalization = False
     policy = MoEPolicyCfg()
     algorithm = AmpAlgoCfg()
+
+
+@configclass
+class G1VisualStairsPPORunnerCfg(G1ParkourPPORunnerCfg):
+    """Keep visual-stairs runs separate from the upstream mixed parkour experiment."""
+
+    experiment_name = "g1_visual_stairs"
+    save_interval = 500
